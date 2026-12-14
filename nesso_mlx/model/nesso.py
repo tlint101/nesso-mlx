@@ -296,7 +296,7 @@ class AffinityPrediction:
       including ``pIC50 = 6.0 - affinity_pred_value`` and ``uncertainty = |v1 - v2|``.
     """
 
-    record_id: str
+    name: str
     smiles: str | None
     affinity_pred_value: float
     pIC50: float
@@ -314,20 +314,31 @@ class AffinityPrediction:
     metadata: dict[str, mx.array] | None = None
 
     @property
+    def record_id(self) -> str:
+        """Backwards-compatible alias for ``name``."""
+        return self.name
+
+    @property
     def id(self) -> str:
-        """Alias for ``record_id`` matching screening table conventions."""
-        return self.record_id
+        """Alias for ``name`` matching screening table conventions."""
+        return self.name
 
     @classmethod
     def from_forward_outputs(
         cls,
         outputs: Mapping[str, Any],
         *,
-        record_id: str = "complex",
+        name: str | None = None,
+        record_id: str | None = None,
         smiles: str | None = None,
         include_metadata: bool = False,
     ) -> AffinityPrediction:
         """Build an ``AffinityPrediction`` from ``Nesso.forward()`` outputs."""
+        resolved_name = (
+            name
+            if name is not None
+            else (record_id if record_id is not None else "complex")
+        )
         v = _scalar_float(outputs.get("affinity_pred_value"))
         v1 = _scalar_float(outputs.get("affinity_pred_value1"), default=v)
         v2 = _scalar_float(outputs.get("affinity_pred_value2"), default=v)
@@ -335,7 +346,7 @@ class AffinityPrediction:
         prob_bin = _scalar_float(outputs.get("affinity_probability_binary"))
         meta = outputs.get("metadata") if include_metadata else None
         return cls(
-            record_id=record_id,
+            name=resolved_name,
             smiles=smiles,
             affinity_pred_value=v,
             pIC50=6.0 - v,
@@ -372,7 +383,7 @@ class AffinityPrediction:
     def to_flat_row(self) -> dict[str, Any]:
         """Serialize the exact 8 columns for ``nesso-mlx screen`` CSV/JSON outputs."""
         return {
-            "id": self.record_id,
+            "id": self.name,
             "smiles": self.smiles if self.smiles is not None else "",
             "affinity_pred_value": self.affinity_pred_value,
             "pIC50": self.pIC50,
@@ -1029,7 +1040,6 @@ class Nesso(nn.Module):
         save_metadata: bool = False,
         return_intermediates: bool = False,
         target_cache: TargetProjectionCache | None = None,
-        on_recycle_step: Callable[[int, int], None] | None = None,
     ) -> dict[str, Any]:
         """Execute the two-stage Nesso-1 forward pass with AMP ``fp32`` residual stream."""
         pa = self.config.predict_args
@@ -1100,8 +1110,7 @@ class Nesso(nn.Module):
         keep_for_merge: mx.array | None = None
         refine_pocket = eff_refine and eff_recycling_steps >= 1
 
-        total_passes = eff_recycling_steps + 1
-        for step_idx in range(total_passes):
+        for step_idx in range(eff_recycling_steps + 1):
             z = run_recycle_iteration(
                 z=z,
                 z_init=z_init,
@@ -1146,10 +1155,6 @@ class Nesso(nn.Module):
                 s_esm = active_feats["s_esm"]
                 mask = active_feats["token_pad_mask"].astype(mx.float32)
                 pair_mask = mask[:, :, None] * mask[:, None, :]
-
-            if on_recycle_step is not None:
-                mx.eval(z)
-                on_recycle_step(step_idx + 1, total_passes)
 
         return self._finish_after_recycles(
             z=z,
@@ -1360,7 +1365,7 @@ class Nesso(nn.Module):
                 preds.append(
                     AffinityPrediction.from_forward_outputs(
                         out_item,
-                        record_id=st.record_id,
+                        name=st.record_id,
                         smiles=st.smiles,
                         include_metadata=save_metadata,
                     )
@@ -1381,7 +1386,6 @@ class Nesso(nn.Module):
         save_metadata: bool = False,
         return_intermediates: bool = False,
         target_cache: TargetProjectionCache | None = None,
-        on_recycle_step: Callable[[int, int], None] | None = None,
     ) -> dict[str, Any]:
         """Run the two-stage Nesso-1 forward pass with automatic ``fp32`` fallback on NaN/Inf."""
         kwargs: dict[str, Any] = {
@@ -1395,7 +1399,6 @@ class Nesso(nn.Module):
             "save_metadata": save_metadata,
             "return_intermediates": return_intermediates,
             "target_cache": target_cache,
-            "on_recycle_step": on_recycle_step,
         }
         with self._execution_stream():
             if self.precision == "fp32":
@@ -1409,7 +1412,7 @@ class Nesso(nn.Module):
                     previous_weights = self._promote_weights_to_fp32()
                     return self._forward_impl(
                         feats,
-                        **{**kwargs, "target_cache": None, "on_recycle_step": None},
+                        **{**kwargs, "target_cache": None},
                     )
                 return self._forward_impl(feats, **kwargs)
 
@@ -1447,12 +1450,18 @@ class Nesso(nn.Module):
         self,
         feats: Mapping[str, mx.array],
         *,
-        record_id: str = "complex",
+        name: str | None = None,
+        record_id: str | None = None,
         smiles: str | None = None,
         save_metadata: bool = False,
         **forward_kwargs: Any,
     ) -> AffinityPrediction:
         """Run inference on an already-featurized MLX tensor dict and wrap results."""
+        resolved_name = (
+            name
+            if name is not None
+            else (record_id if record_id is not None else "complex")
+        )
         with self._execution_stream():
             outputs = self.forward(
                 feats,
@@ -1462,7 +1471,7 @@ class Nesso(nn.Module):
             )
             return AffinityPrediction.from_forward_outputs(
                 outputs,
-                record_id=record_id,
+                name=resolved_name,
                 smiles=smiles,
                 include_metadata=save_metadata,
             )
@@ -1472,7 +1481,8 @@ class Nesso(nn.Module):
         sequence: str | Path,
         smiles: str,
         *,
-        record_id: str = "complex",
+        name: str | None = None,
+        record_id: str | None = None,
         recycling_steps: int = 5,
         refine_protein_inference: bool = True,
         refine_protein_cutoff: float = 22.0,
@@ -1488,9 +1498,13 @@ class Nesso(nn.Module):
         conformer_mol: Any | None = None,
         ref_pos_override: np.ndarray | None = None,
         seed: int = 42,
-        show_progress: bool = True,
     ) -> AffinityPrediction:
         """Score a single ``(sequence, smiles)`` protein-ligand complex end-to-end."""
+        resolved_name = (
+            name
+            if name is not None
+            else (record_id if record_id is not None else "complex")
+        )
         seq = parse_protein_sequence(sequence)
         seq_emb = _resolve_single_esm_override(seq, esm_embeddings)
         if seq_emb is None:
@@ -1506,7 +1520,7 @@ class Nesso(nn.Module):
                 prefer_sqlite=self.use_sqlite_ccd,
                 esm_embedding=seq_emb,
                 ligand_mol=conformer_mol,
-                record_id=record_id,
+                record_id=resolved_name,
                 etkdg_seed=seed,
                 rng_seed=0,
                 aug_rng=np.random.default_rng(seed),
@@ -1514,26 +1528,17 @@ class Nesso(nn.Module):
                 atoms_per_window_queries=self.config.atoms_per_window_queries,
                 to_mlx_arrays=True,
             )
-        with _make_progress_bar(
-            recycling_steps + 1,
-            desc=f"Predicting {record_id}",
-            unit="pass",
-            enabled=show_progress,
-        ) as pbar:
-            return self.predict_features(
-                feats,
-                record_id=record_id,
-                smiles=smiles,
-                save_metadata=save_metadata,
-                recycling_steps=recycling_steps,
-                refine_protein_inference=refine_protein_inference,
-                refine_protein_cutoff=refine_protein_cutoff,
-                refine_protein_tokens_budget=refine_protein_tokens_budget,
-                affinity_protein_cutoff=affinity_protein_cutoff,
-                on_recycle_step=(lambda _s, _t: pbar.update(1))
-                if show_progress
-                else None,
-            )
+        return self.predict_features(
+            feats,
+            name=resolved_name,
+            smiles=smiles,
+            save_metadata=save_metadata,
+            recycling_steps=recycling_steps,
+            refine_protein_inference=refine_protein_inference,
+            refine_protein_cutoff=refine_protein_cutoff,
+            refine_protein_tokens_budget=refine_protein_tokens_budget,
+            affinity_protein_cutoff=affinity_protein_cutoff,
+        )
 
     def predict_batch(
         self,
@@ -1677,7 +1682,7 @@ class Nesso(nn.Module):
             len(records),
             desc="Scoring",
             unit="lig",
-            enabled=show_progress,
+            enabled=show_progress and len(records) > 1,
         ) as pbar:
             if eff_crop_batch > 1 and len(indexed) > 1:
                 pending_states: list[_CroppedTrunkState] = []
@@ -1732,7 +1737,7 @@ class Nesso(nn.Module):
                             batch_preds = [
                                 AffinityPrediction.from_forward_outputs(
                                     out_single,
-                                    record_id=st.record_id,
+                                    name=st.record_id,
                                     smiles=st.smiles,
                                     include_metadata=save_metadata,
                                 )
@@ -1790,7 +1795,7 @@ class Nesso(nn.Module):
                 with self._execution_stream():
                     pred = AffinityPrediction.from_forward_outputs(
                         p_compact,
-                        record_id=p_rec.id,
+                        name=p_rec.id,
                         smiles=p_rec.smiles,
                         include_metadata=save_metadata,
                     )
@@ -1975,7 +1980,6 @@ class Nesso(nn.Module):
 
         ccd_store = self._get_ccd_store()
         predictions: list[AffinityPrediction] = []
-        single_complex_progress = show_progress and len(paths) == 1
         batch_progress = show_progress and len(paths) > 1
 
         with _make_progress_bar(
@@ -2013,26 +2017,17 @@ class Nesso(nn.Module):
                         atoms_per_window_queries=self.config.atoms_per_window_queries,
                         to_mlx_arrays=True,
                     )
-                with _make_progress_bar(
-                    recycling_steps + 1,
-                    desc=f"Predicting {rec.id}",
-                    unit="pass",
-                    enabled=single_complex_progress,
-                ) as step_pbar:
-                    pred = self.predict_features(
-                        feats,
-                        record_id=rec.id,
-                        smiles=primary_smiles,
-                        save_metadata=save_metadata,
-                        recycling_steps=recycling_steps,
-                        refine_protein_inference=refine_protein_inference,
-                        refine_protein_cutoff=refine_protein_cutoff,
-                        refine_protein_tokens_budget=refine_protein_tokens_budget,
-                        affinity_protein_cutoff=affinity_protein_cutoff,
-                        on_recycle_step=(lambda _s, _t: step_pbar.update(1))
-                        if single_complex_progress
-                        else None,
-                    )
+                pred = self.predict_features(
+                    feats,
+                    name=rec.id,
+                    smiles=primary_smiles,
+                    save_metadata=save_metadata,
+                    recycling_steps=recycling_steps,
+                    refine_protein_inference=refine_protein_inference,
+                    refine_protein_cutoff=refine_protein_cutoff,
+                    refine_protein_tokens_budget=refine_protein_tokens_budget,
+                    affinity_protein_cutoff=affinity_protein_cutoff,
+                )
                 predictions.append(pred)
                 batch_pbar.update(1)
                 if on_result is not None:
