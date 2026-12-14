@@ -10,7 +10,7 @@ from nesso_mlx.runtime import DeviceProfile, detect_device_profile  # isort: ski
 from nesso_mlx.data.schema import pdb_to_seq
 from nesso_mlx.model import AffinityPrediction, Nesso, NessoConfig
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "AffinityPrediction",

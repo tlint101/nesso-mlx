@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nesso-mlx"
-version = "0.1.0"
-description = "MLX port of Nesso-1 for protein-ligand binding affinity prediction on Apple Silicon and NVIDIA CUDA"
+version = "0.1.1"
+description = "Nesso-1 implementation on MLX"
 readme = "README.md"
 authors = [{ name = "Tony Eight Lin" }]
 requires-python = ">=3.11"
