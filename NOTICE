@@ -1,0 +1,79 @@
+nesso-mlx
+Copyright 2026 nesso-mlx contributors
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+`nesso-mlx` is an independent community Apple Silicon MLX port of Nesso-1
+(`recursionpharma/nesso`) for coarse-grained protein-ligand binding-affinity
+prediction.
+
+================================================================================
+UPSTREAM & THIRD-PARTY ATTRIBUTIONS
+================================================================================
+
+1. Nesso-1 (`recursionpharma/nesso`)
+   - Source: https://github.com/recursionpharma/nesso
+     (reference commit 6c72f66720d9d3447fd73c515cda963e39128b1f)
+   - Model weights & CCD data: https://huggingface.co/recursionpharma/nesso
+   - Copyright 2026 Recursion Pharmaceuticals (Valence Labs / Recursion)
+   - License: Apache License 2.0 (see licenses/LICENSE-nesso.txt)
+   - Ported and adapted for Apple MLX; modified files carry notices per
+     Apache-2.0 Section 4(b).
+
+2. Upstream codebases attributed in `recursionpharma/nesso`:
+   - Boltz2 (https://github.com/jwohlwend/boltz)
+     Copyright (c) 2024 Jeremy Wohlwend, Gabriele Corso, Saro Passaro
+     License: MIT
+   - OpenFold (https://github.com/aqlaboratory/openfold)
+     Copyright 2024 AlQuraishi Laboratory
+     (Upstream source headers also retain Copyright 2021 AlQuraishi Laboratory
+     and Copyright 2021 DeepMind Technologies Limited)
+     License: Apache License 2.0
+   - AlphaFold3 PyTorch (https://github.com/lucidrains/alphafold3-pytorch)
+     Copyright (c) 2024 Phil Wang
+     License: MIT
+   - Note on omitted upstream components:
+     * NVIDIA cuEquivariance (Apache-2.0) is NOT ported or bundled in
+       `nesso-mlx` (no CUDA kernels are used).
+     * PyTorch3D (BSD-3-Clause) rotation utilities are omitted; `nesso-mlx`
+       uses a clean-room NumPy SO(3) rotation implementation.
+
+3. esm-mlx (`josephjojoe/esm-mlx`)
+   - Source: https://github.com/josephjojoe/esm-mlx
+     (reference commit 8d9adf42fc2b6745d807978ef590d70184f79531)
+   - Copyright (c) 2025 esm-mlx contributors
+   - License: MIT (see licenses/LICENSE-esm-mlx.txt and
+     nesso_mlx/_esm2/LICENSE)
+   - Vendored privately under `nesso_mlx/_esm2/`.
+
+4. Meta ESM-2 (`facebookresearch/esm`, `facebook/esm2_t33_650M_UR50D`)
+   - Source: https://github.com/facebookresearch/esm
+   - Weights: https://huggingface.co/facebook/esm2_t33_650M_UR50D
+   - Copyright (c) Meta Platforms, Inc. and affiliates.
+   - License: MIT
+   - Official weights are downloaded at runtime from Hugging Face and are not
+     redistributed in `nesso-mlx` packages.
+
+See `licenses/THIRD_PARTY_NOTICES.md` for complete third-party license details.
+
+================================================================================
+TRADEMARK & NON-ENDORSEMENT DISCLAIMER
+================================================================================
+
+`nesso-mlx` is an independent community project and is not affiliated with,
+sponsored by, or endorsed by Recursion Pharmaceuticals, Valence Labs, Meta
+Platforms, Inc., or Apple Inc. All product names, logos, and trademarks are
+the property of their respective owners.
+
+================================================================================
+CODE-ONLY DISTRIBUTION & PICKLE SECURITY NOTICE
+================================================================================
+
+`nesso-mlx` wheels and source distributions contain CODE ONLY. Model weights
+(`recursionpharma/nesso`, `facebook/esm2_t33_650M_UR50D`) and chemical
+component dictionary data (`ccd.pkl`, derived from the public-domain wwPDB CCD)
+are downloaded separately at runtime from Hugging Face under their respective
+upstream licenses.
+
+Default `ccd.pkl` files are verified against a pinned SHA-256 digest prior to
+unpickling. Custom user-supplied `--ccd` or conformer pickle files invoke
+Python `pickle` deserialization and should only be loaded from trusted sources.
