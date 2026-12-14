@@ -1,0 +1,16 @@
+version: 1
+
+sequences:
+  # Target protein chain (example: Human FKBP12 / FKBP1A, 108 aa — same target as the tutorial notebook).
+  # Use a list like `id: [A, C]` for identical homomer chains, or add multiple `- protein:` blocks.
+  - protein:
+      id: A
+      sequence: MGVQVETISPGDGRTFPKRGQTCVVHYTGMLEDGKKFDSSRDRNKPFKFMLGKQEVIRGWEEGVAQMSVGQRAKLTISPDYAYGATGHPGIIPPHATLVFDVELLKLE
+  # Ligand chain — choose EXACTLY ONE of `smiles`, `ccd`, or `sdf`:
+  - ligand:
+      id: B
+      smiles: "Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1Nc1nccc(-c2cccnc2)n1"
+# Declare which ligand chain ID to score for binding affinity (must match a ligand `id` above).
+properties:
+  - affinity:
+      binder: B
