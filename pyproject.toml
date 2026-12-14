@@ -1,0 +1,115 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nesso-mlx"
+version = "0.1.0"
+description = "MLX port of Nesso-1 for protein-ligand binding affinity prediction on Apple Silicon and NVIDIA CUDA"
+readme = "README.md"
+authors = [{ name = "Tony Eight Lin" }]
+requires-python = ">=3.11"
+license = "Apache-2.0"
+# PEP 639 license files bundled into wheels and sdists
+license-files = ["LICENSE", "NOTICE", "licenses/*"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: GPU",
+    "Environment :: GPU :: NVIDIA CUDA",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    # Add "Programming Language :: Python :: 3.14" once CI-verified
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Chemistry",
+]
+dependencies = [
+    "mlx>=0.30.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "mlx>=0.30.0; sys_platform == 'linux'",
+    "numpy>=2.1.0",
+    "rdkit>=2024.9.4",
+    "huggingface-hub>=0.25.0",
+    "click>=8.1.7",
+    "pyyaml>=6.0.2",
+    "tqdm>=4.66.0",
+]
+
+[project.optional-dependencies]
+cpu = ["mlx[cpu]>=0.30.0; sys_platform == 'linux'"]
+cuda = ["mlx[cuda]>=0.30.0; sys_platform == 'linux'"]
+cuda12 = ["mlx[cuda12]>=0.30.0; sys_platform == 'linux'"]
+cuda13 = ["mlx[cuda13]>=0.30.0; sys_platform == 'linux'"]
+
+[project.urls]
+Homepage = "https://github.com/tlint101/nesso-mlx"
+Repository = "https://github.com/tlint101/nesso-mlx"
+Issues = "https://github.com/tlint101/nesso-mlx/issues"
+
+[project.scripts]
+nesso-mlx = "nesso_mlx.cli:main"
+
+[dependency-groups]
+# PEP 735: local/CI only (omitted from PyPI wheel metadata)
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "twine>=6.1.0",
+    { include-group = "tutorial" },
+]
+parity = ["torch>=2.6.0", "safetensors>=0.4", "transformers>=4.40", "pytest>=8.0"]
+bench = ["matplotlib>=3.9.0"]
+tutorial = [
+    "notebook>=7.2",
+    "jupyterlab>=4.2",
+    "ipykernel>=6.29",
+    "ipywidgets>=8.1.9",
+    "pandas>=2.2",
+]
+# Do NOT declare upstream `nesso` here — manage `.venv-ref/` standalone via:
+#   uv venv .venv-ref --python 3.12 && uv pip install --python .venv-ref/bin/python ...
+
+[tool.uv]
+default-groups = ["dev"]
+conflicts = [
+    [
+        { extra = "cpu" },
+        { extra = "cuda" },
+        { extra = "cuda12" },
+        { extra = "cuda13" },
+    ],
+]
+environments = [
+    "implementation_name == 'cpython' and platform_python_implementation == 'CPython' and sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "implementation_name == 'cpython' and platform_python_implementation == 'CPython' and sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["nesso_mlx"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/nesso_mlx",
+    "/LICENSE",
+    "/NOTICE",
+    "/licenses",
+    "/README.md",
+    "/pyproject.toml",
+]
+
+[tool.ruff]
+target-version = "py311"
+extend-exclude = [".ref", ".venv-ref", ".model"]
+
+[tool.mypy]
+python_version = "3.11"
+
+[tool.pytest.ini_options]
+markers = [
+    "metal: requires Apple Silicon Metal GPU",
+    "cuda: requires Linux NVIDIA CUDA GPU",
+]
