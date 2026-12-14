@@ -1736,6 +1736,171 @@ def parse_protein_sequence(sequence_or_path: str | Path) -> str:
     return _validate_protein_sequence(s)
 
 
+_PDB_RESNAME_TO_AA: dict[str, str] = {
+    "ALA": "A",
+    "ARG": "R",
+    "ASN": "N",
+    "ASP": "D",
+    "CYS": "C",
+    "GLN": "Q",
+    "GLU": "E",
+    "GLY": "G",
+    "HIS": "H",
+    "ILE": "I",
+    "LEU": "L",
+    "LYS": "K",
+    "MET": "M",
+    "PHE": "F",
+    "PRO": "P",
+    "SER": "S",
+    "THR": "T",
+    "TRP": "W",
+    "TYR": "Y",
+    "VAL": "V",
+    "UNK": "X",
+    "SEC": "U",
+    "PYL": "O",
+    "ASX": "B",
+    "GLX": "Z",
+    "XLE": "J",
+    # Common modified / protonated PDB amino-acid variants
+    "MSE": "M",
+    "HID": "H",
+    "HIE": "H",
+    "HIP": "H",
+    "HSD": "H",
+    "HSE": "H",
+    "HSP": "H",
+    "CYX": "C",
+    "CYM": "C",
+    "ASH": "D",
+    "GLH": "E",
+    "SEP": "S",
+    "TPO": "T",
+    "PTR": "Y",
+}
+
+_PDB_NUCLEOTIDE_RESNAMES: frozenset[str] = frozenset(
+    {"A", "C", "G", "U", "I", "DA", "DC", "DG", "DT", "DI", "DU"}
+)
+
+
+def pdb_to_seq(
+    pdb_path: str | Path,
+    *,
+    chain: str | None = None,
+    use_seqres: bool = True,
+) -> str:
+    """Extract a 1-letter protein amino-acid sequence from a ``.pdb`` file.
+
+    Nesso-1 predicts binding affinity from the 1D protein sequence only (ignoring
+    3D protein coordinates). This helper extracts the sequence cleanly without
+    requiring Biopython:
+
+    - Prefers ``SEQRES`` records when ``use_seqres=True`` so unresolved crystal
+      loops are preserved, and automatically falls back to ``ATOM`` (plus
+      modified amino-acid ``HETATM`` such as ``MSE``) records when ``SEQRES`` is
+      absent (e.g. AlphaFold or stripped PDBs).
+    - Stops at the first ``ENDMDL`` record so multi-model NMR PDBs are not
+      duplicated.
+    - Returns the sequence directly for single-chain PDBs; for multi-chain PDBs,
+      pass ``chain="A"`` (or the desired chain ID).
+    """
+    p = Path(pdb_path).expanduser()
+    if not p.is_file():
+        msg = f"PDB file not found: {p}"
+        raise FileNotFoundError(msg)
+
+    seqres_chains: dict[str, list[str]] = {}
+    atom_chains: dict[str, list[str]] = {}
+    atom_seen: dict[str, set[str]] = {}
+    in_first_model = True
+
+    with p.open("r", encoding="utf-8-sig", errors="replace") as handle:
+        for line in handle:
+            record = line[:6].strip()
+            if record == "SEQRES" and len(line) >= 20:
+                cid = line[11].strip()
+                resnames = line[19:].split()
+                if resnames and all(r in _PDB_NUCLEOTIDE_RESNAMES for r in resnames):
+                    continue
+                aa_chars = [
+                    _PDB_RESNAME_TO_AA[r] for r in resnames if r in _PDB_RESNAME_TO_AA
+                ]
+                if aa_chars:
+                    seqres_chains.setdefault(cid, []).extend(aa_chars)
+            elif record == "ENDMDL":
+                if atom_chains:
+                    in_first_model = False
+            elif in_first_model and record in ("ATOM", "HETATM") and len(line) >= 27:
+                resname = line[17:20].strip()
+                aa = _PDB_RESNAME_TO_AA.get(resname)
+                if aa is None:
+                    continue
+                # Keep ATOM polymer residues plus modified-AA HETATMs (e.g. MSE),
+                # ignoring standalone free canonical amino-acid ligands recorded as HETATM.
+                if record == "HETATM" and resname in (
+                    "ALA",
+                    "ARG",
+                    "ASN",
+                    "ASP",
+                    "CYS",
+                    "GLN",
+                    "GLU",
+                    "GLY",
+                    "HIS",
+                    "ILE",
+                    "LEU",
+                    "LYS",
+                    "MET",
+                    "PHE",
+                    "PRO",
+                    "SER",
+                    "THR",
+                    "TRP",
+                    "TYR",
+                    "VAL",
+                    "UNK",
+                ):
+                    continue
+                altloc = line[16]
+                if altloc not in (" ", "A", "1"):
+                    continue
+                cid = line[21].strip()
+                res_key = line[22:27]  # resSeq (22:26) + iCode (26)
+                seen = atom_seen.setdefault(cid, set())
+                if res_key not in seen:
+                    seen.add(res_key)
+                    atom_chains.setdefault(cid, []).append(aa)
+
+    chains = seqres_chains if (use_seqres and seqres_chains) else atom_chains
+    if not chains:
+        msg = f"No protein sequence found in PDB file: {p}"
+        raise ValueError(msg)
+
+    if chain is not None:
+        target_chain = chain.strip()
+        if target_chain not in chains:
+            available = sorted(chains)
+            msg = (
+                f"Chain {target_chain!r} not found in {p} "
+                f"(available protein chains: {available})"
+            )
+            raise ValueError(msg)
+        return _validate_protein_sequence("".join(chains[target_chain]))
+
+    if len(chains) > 1:
+        available = sorted(chains)
+        msg = (
+            f"Multiple protein chains found in {p}: {available}. "
+            f"Specify which chain to extract via chain={available[0]!r}."
+        )
+        raise ValueError(msg)
+
+    sole_seq = next(iter(chains.values()))
+    return _validate_protein_sequence("".join(sole_seq))
+
+
 def _check_unique_ids(records: Sequence[SmilesRecord]) -> None:
     seen: set[str] = set()
     duplicates: list[str] = []
