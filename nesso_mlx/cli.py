@@ -360,6 +360,12 @@ def main() -> None:
     show_default=True,
     help="Random seed for deterministic conformer/augmentation preparation.",
 )
+@click.option(
+    "--no_progress",
+    is_flag=True,
+    default=False,
+    help="Disable tqdm progress bar.",
+)
 def predict_cmd(
     data: Path,
     out_dir: Path,
@@ -382,6 +388,7 @@ def predict_cmd(
     esm_repo: str,
     esm_revision: str | None,
     seed: int,
+    no_progress: bool,
 ) -> None:
     """Run upstream-compatible Nesso-1 affinity prediction from YAML input(s)."""
     del num_workers  # Reserved for Phase 2 ThreadPoolExecutor pipeline
@@ -415,7 +422,7 @@ def predict_cmd(
         written_count += 1
 
     try:
-        predictions = model.predict_yamls(
+        predictions = model.predict_yaml(
             yaml_paths,
             recycling_steps=recycling_steps,
             refine_protein_inference=refine_protein_inference,
@@ -425,8 +432,9 @@ def predict_cmd(
             save_metadata=save_metadata,
             seed=seed,
             on_result=_on_result,
+            show_progress=not no_progress,
         )
-        # Fallback write if a mocked predict_yamls did not invoke on_result
+        # Fallback write if a mocked predict_yaml did not invoke on_result
         if written_count == 0 and predictions:
             for pred in predictions:
                 _on_result(pred)
@@ -606,6 +614,12 @@ def predict_cmd(
     show_default=True,
     help="Random seed for deterministic conformer/augmentation preparation.",
 )
+@click.option(
+    "--no_progress",
+    is_flag=True,
+    default=False,
+    help="Disable tqdm progress bar.",
+)
 def screen_cmd(
     sequence: str,
     smiles: Path,
@@ -633,6 +647,7 @@ def screen_cmd(
     esm_repo: str,
     esm_revision: str | None,
     seed: int,
+    no_progress: bool,
 ) -> None:
     """Screen a batch of SMILES ligands against one target protein sequence."""
     del num_workers  # Reserved for Phase 2 ThreadPoolExecutor pipeline
@@ -704,6 +719,7 @@ def screen_cmd(
             save_metadata=save_metadata,
             seed=seed,
             on_result=_on_result,
+            show_progress=not no_progress,
         )
         if scored_this_run == 0 and predictions:
             for pred in predictions:

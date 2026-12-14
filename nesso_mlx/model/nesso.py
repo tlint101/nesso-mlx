@@ -13,7 +13,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Self, overload
 
 import mlx.core as mx
 import numpy as np
@@ -41,6 +41,7 @@ from nesso_mlx.data import (
     SmilesRecord,
     collect_esm_from_yamls,
     default_ccd_sqlite_path,
+    discover_yaml_inputs,
     featurize_complex,
     featurize_yaml,
     load_safetensor,
@@ -93,6 +94,36 @@ def _smiles_heavy_atom_count(smiles: str) -> int:
     if mol is None:
         return 1_000_000
     return int(mol.GetNumHeavyAtoms())
+
+
+class _NoOpProgressBar:
+    """Minimal context-manager fallback when progress bars are disabled or unavailable."""
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def update(self, n: int = 1) -> None:
+        del n
+
+
+def _make_progress_bar(
+    total: int,
+    *,
+    desc: str,
+    unit: str,
+    enabled: bool,
+) -> Any:
+    """Return a ``tqdm.auto`` progress bar (notebook- & CLI-aware), or a no-op stub."""
+    if not enabled or total <= 0:
+        return _NoOpProgressBar()
+    try:
+        from tqdm.auto import tqdm  # type: ignore[import-untyped]
+    except ImportError:
+        return _NoOpProgressBar()
+    return tqdm(total=total, desc=desc, unit=unit, leave=True)
 
 
 def _pad_1d_token(arr: mx.array, target_len: int) -> mx.array:
@@ -998,6 +1029,7 @@ class Nesso(nn.Module):
         save_metadata: bool = False,
         return_intermediates: bool = False,
         target_cache: TargetProjectionCache | None = None,
+        on_recycle_step: Callable[[int, int], None] | None = None,
     ) -> dict[str, Any]:
         """Execute the two-stage Nesso-1 forward pass with AMP ``fp32`` residual stream."""
         pa = self.config.predict_args
@@ -1068,7 +1100,8 @@ class Nesso(nn.Module):
         keep_for_merge: mx.array | None = None
         refine_pocket = eff_refine and eff_recycling_steps >= 1
 
-        for step_idx in range(eff_recycling_steps + 1):
+        total_passes = eff_recycling_steps + 1
+        for step_idx in range(total_passes):
             z = run_recycle_iteration(
                 z=z,
                 z_init=z_init,
@@ -1113,6 +1146,10 @@ class Nesso(nn.Module):
                 s_esm = active_feats["s_esm"]
                 mask = active_feats["token_pad_mask"].astype(mx.float32)
                 pair_mask = mask[:, :, None] * mask[:, None, :]
+
+            if on_recycle_step is not None:
+                mx.eval(z)
+                on_recycle_step(step_idx + 1, total_passes)
 
         return self._finish_after_recycles(
             z=z,
@@ -1344,6 +1381,7 @@ class Nesso(nn.Module):
         save_metadata: bool = False,
         return_intermediates: bool = False,
         target_cache: TargetProjectionCache | None = None,
+        on_recycle_step: Callable[[int, int], None] | None = None,
     ) -> dict[str, Any]:
         """Run the two-stage Nesso-1 forward pass with automatic ``fp32`` fallback on NaN/Inf."""
         kwargs: dict[str, Any] = {
@@ -1357,6 +1395,7 @@ class Nesso(nn.Module):
             "save_metadata": save_metadata,
             "return_intermediates": return_intermediates,
             "target_cache": target_cache,
+            "on_recycle_step": on_recycle_step,
         }
         with self._execution_stream():
             if self.precision == "fp32":
@@ -1368,7 +1407,10 @@ class Nesso(nn.Module):
                 nonlocal previous_weights
                 if mode == "fp32":
                     previous_weights = self._promote_weights_to_fp32()
-                    return self._forward_impl(feats, **{**kwargs, "target_cache": None})
+                    return self._forward_impl(
+                        feats,
+                        **{**kwargs, "target_cache": None, "on_recycle_step": None},
+                    )
                 return self._forward_impl(feats, **kwargs)
 
             def _is_bad(out: dict[str, Any]) -> bool:
@@ -1446,6 +1488,7 @@ class Nesso(nn.Module):
         conformer_mol: Any | None = None,
         ref_pos_override: np.ndarray | None = None,
         seed: int = 42,
+        show_progress: bool = True,
     ) -> AffinityPrediction:
         """Score a single ``(sequence, smiles)`` protein-ligand complex end-to-end."""
         seq = parse_protein_sequence(sequence)
@@ -1471,17 +1514,26 @@ class Nesso(nn.Module):
                 atoms_per_window_queries=self.config.atoms_per_window_queries,
                 to_mlx_arrays=True,
             )
-        return self.predict_features(
-            feats,
-            record_id=record_id,
-            smiles=smiles,
-            save_metadata=save_metadata,
-            recycling_steps=recycling_steps,
-            refine_protein_inference=refine_protein_inference,
-            refine_protein_cutoff=refine_protein_cutoff,
-            refine_protein_tokens_budget=refine_protein_tokens_budget,
-            affinity_protein_cutoff=affinity_protein_cutoff,
-        )
+        with _make_progress_bar(
+            recycling_steps + 1,
+            desc=f"Predicting {record_id}",
+            unit="pass",
+            enabled=show_progress,
+        ) as pbar:
+            return self.predict_features(
+                feats,
+                record_id=record_id,
+                smiles=smiles,
+                save_metadata=save_metadata,
+                recycling_steps=recycling_steps,
+                refine_protein_inference=refine_protein_inference,
+                refine_protein_cutoff=refine_protein_cutoff,
+                refine_protein_tokens_budget=refine_protein_tokens_budget,
+                affinity_protein_cutoff=affinity_protein_cutoff,
+                on_recycle_step=(lambda _s, _t: pbar.update(1))
+                if show_progress
+                else None,
+            )
 
     def predict_batch(
         self,
@@ -1507,6 +1559,7 @@ class Nesso(nn.Module):
         sort_by_length: bool = False,
         cropped_batch_size: int = 1,
         use_target_cache: bool = True,
+        show_progress: bool = True,
     ) -> list[AffinityPrediction]:
         """Score one target sequence against a batch of SMILES with overlapped screening.
 
@@ -1620,152 +1673,164 @@ class Nesso(nn.Module):
         cache_attempted = not use_target_cache
         pa = self.config.predict_args
 
-        if eff_crop_batch > 1 and len(indexed) > 1:
-            pending_states: list[_CroppedTrunkState] = []
+        with _make_progress_bar(
+            len(records),
+            desc="Scoring",
+            unit="lig",
+            enabled=show_progress,
+        ) as pbar:
+            if eff_crop_batch > 1 and len(indexed) > 1:
+                pending_states: list[_CroppedTrunkState] = []
 
-            def _flush_crop_batch() -> None:
-                if not pending_states:
-                    return
-                with self._execution_stream():
-                    if len(pending_states) == 1:
-                        st = pending_states[0]
-                        out_single = self._finish_after_recycles(
-                            z=run_recycle_iteration(
-                                z=st.z_crop,
-                                z_init=st.z_init_crop,
-                                s_inputs=st.s_inputs_crop,
-                                s_esm=st.active_feats["s_esm"],
-                                pair_mask=(
-                                    st.active_feats["token_pad_mask"].astype(
-                                        mx.float32
-                                    )[:, :, None]
-                                    * st.active_feats["token_pad_mask"].astype(
-                                        mx.float32
-                                    )[:, None, :]
+                def _flush_crop_batch() -> None:
+                    if not pending_states:
+                        return
+                    with self._execution_stream():
+                        if len(pending_states) == 1:
+                            st = pending_states[0]
+                            out_single = self._finish_after_recycles(
+                                z=run_recycle_iteration(
+                                    z=st.z_crop,
+                                    z_init=st.z_init_crop,
+                                    s_inputs=st.s_inputs_crop,
+                                    s_esm=st.active_feats["s_esm"],
+                                    pair_mask=(
+                                        st.active_feats["token_pad_mask"].astype(
+                                            mx.float32
+                                        )[:, :, None]
+                                        * st.active_feats["token_pad_mask"].astype(
+                                            mx.float32
+                                        )[:, None, :]
+                                    ),
+                                    z_norm=self.z_norm,
+                                    z_recycle=self.z_recycle,
+                                    esm_module=self.esm_module,
+                                    pairformer_module=self.pairformer_module,
+                                    use_kernels=self.use_kernels,
+                                    chunk_size_tri_attn=self.chunk_size_tri_attn,
+                                    s_esm_proj=st.s_esm_proj_crop,
+                                )
+                                if recycling_steps == 1
+                                else self._run_single_cropped_recycles(
+                                    st, recycling_steps
                                 ),
-                                z_norm=self.z_norm,
-                                z_recycle=self.z_recycle,
-                                esm_module=self.esm_module,
-                                pairformer_module=self.pairformer_module,
-                                use_kernels=self.use_kernels,
-                                chunk_size_tri_attn=self.chunk_size_tri_attn,
-                                s_esm_proj=st.s_esm_proj_crop,
+                                s_inputs=st.s_inputs_crop,
+                                feats_full=st.feats_full,
+                                active_feats=st.active_feats,
+                                pdistogram_full=st.pdistogram_full,
+                                keep_for_merge=st.keep_for_merge,
+                                eff_aff_cutoff=affinity_protein_cutoff,
+                                eff_pose_cutoff=pa.pose_protein_cutoff,
+                                compute_entropies=True,
+                                save_metadata=save_metadata,
+                                target_cache=target_cache,
+                                dict_out={
+                                    "keep_indices": st.keep_for_merge,
+                                    "crop_protein_tokens": st.keep_for_merge,
+                                },
                             )
-                            if recycling_steps == 1
-                            else self._run_single_cropped_recycles(st, recycling_steps),
-                            s_inputs=st.s_inputs_crop,
-                            feats_full=st.feats_full,
-                            active_feats=st.active_feats,
-                            pdistogram_full=st.pdistogram_full,
-                            keep_for_merge=st.keep_for_merge,
-                            eff_aff_cutoff=affinity_protein_cutoff,
-                            eff_pose_cutoff=pa.pose_protein_cutoff,
-                            compute_entropies=True,
-                            save_metadata=save_metadata,
-                            target_cache=target_cache,
-                            dict_out={
-                                "keep_indices": st.keep_for_merge,
-                                "crop_protein_tokens": st.keep_for_merge,
-                            },
-                        )
-                        batch_preds = [
-                            AffinityPrediction.from_forward_outputs(
-                                out_single,
-                                record_id=st.record_id,
-                                smiles=st.smiles,
-                                include_metadata=save_metadata,
+                            batch_preds = [
+                                AffinityPrediction.from_forward_outputs(
+                                    out_single,
+                                    record_id=st.record_id,
+                                    smiles=st.smiles,
+                                    include_metadata=save_metadata,
+                                )
+                            ]
+                        else:
+                            batch_preds = self._run_cropped_recycles_batch(
+                                pending_states,
+                                eff_recycling_steps=recycling_steps,
+                                eff_refine_cutoff=refine_protein_cutoff,
+                                eff_refine_budget=refine_protein_tokens_budget,
+                                eff_aff_cutoff=affinity_protein_cutoff,
+                                eff_pose_cutoff=pa.pose_protein_cutoff,
+                                save_metadata=save_metadata,
+                                target_cache=target_cache,
                             )
-                        ]
-                    else:
-                        batch_preds = self._run_cropped_recycles_batch(
-                            pending_states,
-                            eff_recycling_steps=recycling_steps,
-                            eff_refine_cutoff=refine_protein_cutoff,
-                            eff_refine_budget=refine_protein_tokens_budget,
-                            eff_aff_cutoff=affinity_protein_cutoff,
-                            eff_pose_cutoff=pa.pose_protein_cutoff,
-                            save_metadata=save_metadata,
-                            target_cache=target_cache,
-                        )
 
-                for st_item, pred_item in zip(pending_states, batch_preds, strict=True):
-                    results[st_item.orig_idx] = pred_item
-                    if on_result is not None:
-                        on_result(pred_item)
-                pending_states.clear()
+                    for st_item, pred_item in zip(
+                        pending_states, batch_preds, strict=True
+                    ):
+                        results[st_item.orig_idx] = pred_item
+                        pbar.update(1)
+                        if on_result is not None:
+                            on_result(pred_item)
+                    pending_states.clear()
+                    self.memory_manager.on_between_ligands()
+
+                for orig_idx, rec, feats in _iter_featurized():
+                    if not cache_attempted:
+                        target_cache = self._build_target_cache(seq, feats)
+                        cache_attempted = True
+                    state = self._run_pass1_to_crop(
+                        feats,
+                        orig_idx=orig_idx,
+                        record_id=rec.id,
+                        smiles=rec.smiles,
+                        eff_refine_cutoff=refine_protein_cutoff,
+                        eff_refine_budget=refine_protein_tokens_budget,
+                        target_cache=target_cache,
+                    )
+                    pending_states.append(state)
+                    if len(pending_states) >= eff_crop_batch:
+                        _flush_crop_batch()
+                _flush_crop_batch()
+                return [p for p in results if p is not None]
+
+            # Standard overlapped streaming path (batch_size=1 + ThreadPoolExecutor + mx.async_eval)
+            pending_gpu: tuple[int, SmilesRecord, dict[str, Any]] | None = None
+
+            def _finalize_pending() -> None:
+                nonlocal pending_gpu
+                if pending_gpu is None:
+                    return
+                p_idx, p_rec, p_compact = pending_gpu
+                pending_gpu = None
+                with self._execution_stream():
+                    pred = AffinityPrediction.from_forward_outputs(
+                        p_compact,
+                        record_id=p_rec.id,
+                        smiles=p_rec.smiles,
+                        include_metadata=save_metadata,
+                    )
+                results[p_idx] = pred
+                pbar.update(1)
+                if on_result is not None:
+                    on_result(pred)
                 self.memory_manager.on_between_ligands()
 
             for orig_idx, rec, feats in _iter_featurized():
                 if not cache_attempted:
                     target_cache = self._build_target_cache(seq, feats)
                     cache_attempted = True
-                state = self._run_pass1_to_crop(
+
+                outputs = self.forward(
                     feats,
-                    orig_idx=orig_idx,
-                    record_id=rec.id,
-                    smiles=rec.smiles,
-                    eff_refine_cutoff=refine_protein_cutoff,
-                    eff_refine_budget=refine_protein_tokens_budget,
+                    recycling_steps=recycling_steps,
+                    refine_protein_inference=refine_protein_inference,
+                    refine_protein_cutoff=refine_protein_cutoff,
+                    refine_protein_tokens_budget=refine_protein_tokens_budget,
+                    affinity_protein_cutoff=affinity_protein_cutoff,
+                    compute_entropies=True,
+                    save_metadata=save_metadata,
                     target_cache=target_cache,
                 )
-                pending_states.append(state)
-                if len(pending_states) >= eff_crop_batch:
-                    _flush_crop_batch()
-            _flush_crop_batch()
-            return [p for p in results if p is not None]
-
-        # Standard overlapped streaming path (batch_size=1 + ThreadPoolExecutor + mx.async_eval)
-        pending_gpu: tuple[int, SmilesRecord, dict[str, Any]] | None = None
-
-        def _finalize_pending() -> None:
-            nonlocal pending_gpu
-            if pending_gpu is None:
-                return
-            p_idx, p_rec, p_compact = pending_gpu
-            pending_gpu = None
-            with self._execution_stream():
-                pred = AffinityPrediction.from_forward_outputs(
-                    p_compact,
-                    record_id=p_rec.id,
-                    smiles=p_rec.smiles,
-                    include_metadata=save_metadata,
+                compact, eval_arrays = _extract_eval_arrays(
+                    outputs, include_metadata=save_metadata
                 )
-            results[p_idx] = pred
-            if on_result is not None:
-                on_result(pred)
-            self.memory_manager.on_between_ligands()
+                # Release large intermediate trunk tensors immediately while GPU evaluates asynchronously.
+                del outputs
+                if eval_arrays:
+                    with self._execution_stream():
+                        mx.async_eval(*eval_arrays)
 
-        for orig_idx, rec, feats in _iter_featurized():
-            if not cache_attempted:
-                target_cache = self._build_target_cache(seq, feats)
-                cache_attempted = True
+                # Finalize previous complex while current complex runs asynchronously on GPU.
+                _finalize_pending()
+                pending_gpu = (orig_idx, rec, compact)
 
-            outputs = self.forward(
-                feats,
-                recycling_steps=recycling_steps,
-                refine_protein_inference=refine_protein_inference,
-                refine_protein_cutoff=refine_protein_cutoff,
-                refine_protein_tokens_budget=refine_protein_tokens_budget,
-                affinity_protein_cutoff=affinity_protein_cutoff,
-                compute_entropies=True,
-                save_metadata=save_metadata,
-                target_cache=target_cache,
-            )
-            compact, eval_arrays = _extract_eval_arrays(
-                outputs, include_metadata=save_metadata
-            )
-            # Release large intermediate trunk tensors immediately while GPU evaluates asynchronously.
-            del outputs
-            if eval_arrays:
-                with self._execution_stream():
-                    mx.async_eval(*eval_arrays)
-
-            # Finalize previous complex while current complex runs asynchronously on GPU.
             _finalize_pending()
-            pending_gpu = (orig_idx, rec, compact)
-
-        _finalize_pending()
-        return [p for p in results if p is not None]
+            return [p for p in results if p is not None]
 
     def _run_single_cropped_recycles(
         self,
@@ -1794,9 +1859,10 @@ class Nesso(nn.Module):
                 )
             return z
 
-    def predict_yaml(
+    @overload
+    def predict_yaml(  # type: ignore[overload-overlap]
         self,
-        yaml_path: str | Path,
+        yaml_input: str | Path,
         *,
         recycling_steps: int = 5,
         refine_protein_inference: bool = True,
@@ -1806,33 +1872,18 @@ class Nesso(nn.Module):
         save_metadata: bool = False,
         esm_embeddings: Mapping[str, Any] | None = None,
         conformer_mol: Any | None = None,
+        conformer_mols_by_record: Mapping[str, Any] | None = None,
         ref_pos_override: np.ndarray | None = None,
+        ref_pos_by_record: Mapping[str, np.ndarray] | None = None,
         seed: int = 42,
-    ) -> AffinityPrediction:
-        """Parse, featurize, and score a single Boltz-2-style YAML input file."""
-        yp = Path(yaml_path)
-        conformer_map = {yp.stem: conformer_mol} if conformer_mol is not None else None
-        ref_pos_map = (
-            {yp.stem: ref_pos_override} if ref_pos_override is not None else None
-        )
-        preds = self.predict_yamls(
-            [yp],
-            recycling_steps=recycling_steps,
-            refine_protein_inference=refine_protein_inference,
-            refine_protein_cutoff=refine_protein_cutoff,
-            refine_protein_tokens_budget=refine_protein_tokens_budget,
-            affinity_protein_cutoff=affinity_protein_cutoff,
-            save_metadata=save_metadata,
-            esm_embeddings=esm_embeddings,
-            conformer_mols_by_record=conformer_map,
-            ref_pos_by_record=ref_pos_map,
-            seed=seed,
-        )
-        return preds[0]
+        on_result: Callable[[AffinityPrediction], None] | None = None,
+        show_progress: bool = True,
+    ) -> AffinityPrediction | list[AffinityPrediction]: ...
 
-    def predict_yamls(
+    @overload
+    def predict_yaml(
         self,
-        yaml_paths: Sequence[str | Path],
+        yaml_input: Sequence[str | Path],
         *,
         recycling_steps: int = 5,
         refine_protein_inference: bool = True,
@@ -1841,15 +1892,64 @@ class Nesso(nn.Module):
         affinity_protein_cutoff: float = 15.0,
         save_metadata: bool = False,
         esm_embeddings: Mapping[str, Any] | None = None,
+        conformer_mol: Any | None = None,
         conformer_mols_by_record: Mapping[str, Any] | None = None,
+        ref_pos_override: np.ndarray | None = None,
         ref_pos_by_record: Mapping[str, np.ndarray] | None = None,
         seed: int = 42,
         on_result: Callable[[AffinityPrediction], None] | None = None,
-    ) -> list[AffinityPrediction]:
-        """Score a batch of YAML files, deduplicating protein ESM-2 embeddings across inputs."""
-        paths = [Path(p) for p in yaml_paths]
+        show_progress: bool = True,
+    ) -> list[AffinityPrediction]: ...
+
+    def predict_yaml(
+        self,
+        yaml_input: str | Path | Sequence[str | Path],
+        *,
+        recycling_steps: int = 5,
+        refine_protein_inference: bool = True,
+        refine_protein_cutoff: float = 22.0,
+        refine_protein_tokens_budget: int = 256,
+        affinity_protein_cutoff: float = 15.0,
+        save_metadata: bool = False,
+        esm_embeddings: Mapping[str, Any] | None = None,
+        conformer_mol: Any | None = None,
+        conformer_mols_by_record: Mapping[str, Any] | None = None,
+        ref_pos_override: np.ndarray | None = None,
+        ref_pos_by_record: Mapping[str, np.ndarray] | None = None,
+        seed: int = 42,
+        on_result: Callable[[AffinityPrediction], None] | None = None,
+        show_progress: bool = True,
+    ) -> AffinityPrediction | list[AffinityPrediction]:
+        """Parse, featurize, and score a Boltz-2-style YAML file, directory, or list of YAMLs.
+
+        - Passing a single ``.yaml`` file path returns an :class:`AffinityPrediction`.
+        - Passing a directory of ``.yaml`` files or a sequence of paths deduplicates
+          protein ESM-2 embeddings across inputs and returns ``list[AffinityPrediction]``.
+        """
+        if isinstance(yaml_input, (str, Path)):
+            input_path = Path(yaml_input)
+            return_single = not input_path.is_dir()
+            paths = discover_yaml_inputs(input_path)
+        else:
+            return_single = False
+            paths = [Path(p) for p in yaml_input]
+
         if not paths:
             return []
+
+        merged_conformers: dict[str, Any] = (
+            dict(conformer_mols_by_record)
+            if conformer_mols_by_record is not None
+            else {}
+        )
+        if conformer_mol is not None:
+            merged_conformers.setdefault(paths[0].stem, conformer_mol)
+
+        merged_ref_pos: dict[str, np.ndarray] = (
+            dict(ref_pos_by_record) if ref_pos_by_record is not None else {}
+        )
+        if ref_pos_override is not None:
+            merged_ref_pos.setdefault(paths[0].stem, ref_pos_override)
 
         seq_by_md5, yaml_esm_paths = collect_esm_from_yamls(paths)
         resolved_esm: dict[str, Any] = dict(esm_embeddings) if esm_embeddings else {}
@@ -1875,55 +1975,71 @@ class Nesso(nn.Module):
 
         ccd_store = self._get_ccd_store()
         predictions: list[AffinityPrediction] = []
+        single_complex_progress = show_progress and len(paths) == 1
+        batch_progress = show_progress and len(paths) > 1
 
-        for yp in paths:
-            rid = yp.stem
-            primary_smiles, ligand_ids = _extract_yaml_ligand_info(yp)
+        with _make_progress_bar(
+            len(paths),
+            desc="Predicting complexes",
+            unit="complex",
+            enabled=batch_progress,
+        ) as batch_pbar:
+            for yp in paths:
+                rid = yp.stem
+                primary_smiles, ligand_ids = _extract_yaml_ligand_info(yp)
 
-            conformer_mols_arg: Mapping[str, Any] | None = None
-            if conformer_mols_by_record is not None and rid in conformer_mols_by_record:
-                raw_conf = conformer_mols_by_record[rid]
-                if isinstance(raw_conf, Mapping):
-                    conformer_mols_arg = raw_conf
-                elif ligand_ids:
-                    conformer_mols_arg = {ligand_ids[0]: raw_conf}
+                conformer_mols_arg: Mapping[str, Any] | None = None
+                if rid in merged_conformers:
+                    raw_conf = merged_conformers[rid]
+                    if isinstance(raw_conf, Mapping):
+                        conformer_mols_arg = raw_conf
+                    elif ligand_ids:
+                        conformer_mols_arg = {ligand_ids[0]: raw_conf}
 
-            ref_pos_arg = (
-                ref_pos_by_record.get(rid) if ref_pos_by_record is not None else None
-            )
+                ref_pos_arg = merged_ref_pos.get(rid)
 
-            with self._execution_stream():
-                feats, rec = featurize_yaml(
-                    yp,
-                    ccd=ccd_store,
-                    model_dir=self.model_dir,
-                    prefer_sqlite=self.use_sqlite_ccd,
-                    esm_embeddings=resolved_esm if resolved_esm else None,
-                    conformer_mols=conformer_mols_arg,
-                    etkdg_seed=seed,
-                    rng_seed=0,
-                    aug_rng=np.random.default_rng(seed),
-                    ref_pos_override=ref_pos_arg,
-                    atoms_per_window_queries=self.config.atoms_per_window_queries,
-                    to_mlx_arrays=True,
-                )
-            pred = self.predict_features(
-                feats,
-                record_id=rec.id,
-                smiles=primary_smiles,
-                save_metadata=save_metadata,
-                recycling_steps=recycling_steps,
-                refine_protein_inference=refine_protein_inference,
-                refine_protein_cutoff=refine_protein_cutoff,
-                refine_protein_tokens_budget=refine_protein_tokens_budget,
-                affinity_protein_cutoff=affinity_protein_cutoff,
-            )
-            predictions.append(pred)
-            if on_result is not None:
-                on_result(pred)
-            self.memory_manager.on_between_ligands()
+                with self._execution_stream():
+                    feats, rec = featurize_yaml(
+                        yp,
+                        ccd=ccd_store,
+                        model_dir=self.model_dir,
+                        prefer_sqlite=self.use_sqlite_ccd,
+                        esm_embeddings=resolved_esm if resolved_esm else None,
+                        conformer_mols=conformer_mols_arg,
+                        etkdg_seed=seed,
+                        rng_seed=0,
+                        aug_rng=np.random.default_rng(seed),
+                        ref_pos_override=ref_pos_arg,
+                        atoms_per_window_queries=self.config.atoms_per_window_queries,
+                        to_mlx_arrays=True,
+                    )
+                with _make_progress_bar(
+                    recycling_steps + 1,
+                    desc=f"Predicting {rec.id}",
+                    unit="pass",
+                    enabled=single_complex_progress,
+                ) as step_pbar:
+                    pred = self.predict_features(
+                        feats,
+                        record_id=rec.id,
+                        smiles=primary_smiles,
+                        save_metadata=save_metadata,
+                        recycling_steps=recycling_steps,
+                        refine_protein_inference=refine_protein_inference,
+                        refine_protein_cutoff=refine_protein_cutoff,
+                        refine_protein_tokens_budget=refine_protein_tokens_budget,
+                        affinity_protein_cutoff=affinity_protein_cutoff,
+                        on_recycle_step=(lambda _s, _t: step_pbar.update(1))
+                        if single_complex_progress
+                        else None,
+                    )
+                predictions.append(pred)
+                batch_pbar.update(1)
+                if on_result is not None:
+                    on_result(pred)
+                self.memory_manager.on_between_ligands()
 
-        return predictions
+        return predictions[0] if return_single else predictions
 
 
 __all__ = [
