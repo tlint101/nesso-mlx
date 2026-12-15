@@ -5,7 +5,7 @@
 [![MLX](https://img.shields.io/badge/MLX-0.30.0+-black?logo=apple&labelColor=gray)](https://github.com/ml-explore/mlx)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/tlint101/nesso-mlx/blob/main/LICENSE)
 
-A native [MLX](https://github.com/ml-explore/mlx) implementation of [**Nesso-1**](https://github.com/recursionpharma/nesso) for protein–ligand binding-affinity prediction on **Apple Silicon GPU**.
+A native MLX implementation of [**Nesso-1**](https://github.com/recursionpharma/nesso) for protein–ligand binding-affinity prediction on **Apple Silicon GPU**.
 
 ## Highlights
 Predict bidning affinity from a target prtein sequence and small-molecule SMILES or SDF files.
@@ -59,7 +59,6 @@ Measured on an **Apple M4 Mac mini (32 GB RAM)**, Nesso-1 (PyTorch CPU and MPS) 
 | `medium_150aa` | 150 | `47.23 s` | `27.78 s` | **`9.32 s`** | **`5.07×`** | **`2.98×`** |
 | `crop_trigger_320aa` | 320 | `129.38 s` | `78.68 s` | **`21.02 s`** | **`6.15×`** | **`3.74×`** |
 
-*Full benchmarks and implementation notes: [`notes/performance.md`](https://github.com/tlint101/nesso-mlx/blob/main/performance.md) · [`notes/summary.md`](https://github.com/tlint101/nesso-mlx/blob/main/summary.md).*
 
 ---
 
