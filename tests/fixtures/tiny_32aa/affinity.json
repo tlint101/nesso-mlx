@@ -1,0 +1,13 @@
+{
+  "entropy_pp": 0.29346391558647156,
+  "entropy_pl": 0.5843213796615601,
+  "entropy_ll": 0.19800658524036407,
+  "entropy_crop_pp": 0.3006298542022705,
+  "entropy_crop_pl": 0.5764303207397461,
+  "entropy_crop_ll": 0.19800658524036407,
+  "affinity_pred_value": 1.2542836666107178,
+  "affinity_pred_value1": 1.1617403030395508,
+  "affinity_pred_value2": 1.3468270301818848,
+  "affinity_logits_binary": -1.5600844621658325,
+  "affinity_probability_binary": 0.17363452911376953
+}

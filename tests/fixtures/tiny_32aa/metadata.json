@@ -1,0 +1,42 @@
+{
+  "name": "tiny_32aa",
+  "sequence": "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEV",
+  "sequence_len": 32,
+  "smiles": "N[C@@H](Cc1ccc(O)cc1)C(=O)O",
+  "ligand_name": "TYR",
+  "num_ligand_heavy_atoms": 13,
+  "seed": 42,
+  "boundary_audit": {
+    "pass1_total_tokens": 45,
+    "pass1_protein_tokens": 32,
+    "pass1_ligand_tokens": 13,
+    "pass1_within_22A_count": 31,
+    "pass1_kept_tokens": 45,
+    "pass1_min_abs_dist_to_22A": 0.4260444641113281,
+    "pass1_top_budget_margin_A": null,
+    "pass1_cropped_active": false,
+    "affinity_local_tokens": 45,
+    "affinity_kept_tokens": 33,
+    "affinity_min_abs_dist_to_15A": 0.15212726593017578,
+    "affinity_pocket_cropped_active": true,
+    "pose_full_min_abs_dist_to_15A": 0.15212726593017578,
+    "saved_pocket_mask_count": 33
+  },
+  "cpu_fp32_esm_s": 0.1189,
+  "cpu_fp32_nesso_s": 1.8514,
+  "cpu_fp32_total_cold_s": 1.9703,
+  "peak_rss_gb": 16.934,
+  "affinity": {
+    "entropy_pp": 0.29346391558647156,
+    "entropy_pl": 0.5843213796615601,
+    "entropy_ll": 0.19800658524036407,
+    "entropy_crop_pp": 0.3006298542022705,
+    "entropy_crop_pl": 0.5764303207397461,
+    "entropy_crop_ll": 0.19800658524036407,
+    "affinity_pred_value": 1.2542836666107178,
+    "affinity_pred_value1": 1.1617403030395508,
+    "affinity_pred_value2": 1.3468270301818848,
+    "affinity_logits_binary": -1.5600844621658325,
+    "affinity_probability_binary": 0.17363452911376953
+  }
+}
