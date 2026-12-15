@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-cpu:
+    name: Linux CPU (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv and Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+
+      - name: Install dependencies (CPU backend)
+        run: uv sync --locked --python ${{ matrix.python-version }} --extra cpu
+
+      - name: Lint and format check
+        run: |
+          uv run ruff check nesso_mlx tests
+          uv run ruff format --check nesso_mlx tests
+
+      - name: Type check
+        run: uv run mypy nesso_mlx
+
+      - name: Run tests
+        env:
+          MLX_ENABLE_TF32: "0"
+        run: uv run pytest -v tests/test_smoke.py tests/test_parity.py
+
+      - name: Verify package build
+        run: |
+          uv build
+          uv run twine check --strict dist/*
+
+  macos-install:
+    name: macOS arm64 install & build (Python 3.12)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies (Apple Silicon)
+        run: uv sync --locked --python 3.12
+
+      - name: Verify package build
+        run: |
+          uv build
+          uv run twine check --strict dist/*
